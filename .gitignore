@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Generated outputs and models
+outputs/
+*.aux
+*.log
+*.out
+
+# OS / editors
+.DS_Store

@@ -1,0 +1,279 @@
+\documentclass[UTF8]{ctexart}
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue
+}
+
+\title{体育动作智能评分公式说明}
+\author{}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+本文档说明本项目动作评分模块的计算公式，以及各项指标和权重设计的原因。当前实现对应 \texttt{pose\_scoring.py} 中的 \texttt{calculate\_score()} 函数。
+
+\section{输入数据}
+
+系统首先通过 MediaPipe Pose 从视频帧中提取人体关键点，并将每一帧转换为 6 个核心关节角度，如表~\ref{tab:angle-features} 所示。
+
+\begin{table}[htbp]
+    \centering
+    \caption{核心关节角度特征}
+    \label{tab:angle-features}
+    \begin{tabular}{lll}
+        \toprule
+        特征名称 & 计算关节 & 动作含义 \\
+        \midrule
+        \texttt{left\_elbow} & 左肩--左肘--左腕 & 左臂屈伸程度 \\
+        \texttt{right\_elbow} & 右肩--右肘--右腕 & 右臂屈伸程度 \\
+        \texttt{left\_knee} & 左髋--左膝--左踝 & 左腿屈伸程度 \\
+        \texttt{right\_knee} & 右髋--右膝--右踝 & 右腿屈伸程度 \\
+        \texttt{left\_hip} & 左肩--左髋--左膝 & 左侧躯干与大腿夹角 \\
+        \texttt{right\_hip} & 右肩--右髋--右膝 & 右侧躯干与大腿夹角 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+因此，一个动作视频可表示为二维角度序列：
+
+\begin{equation}
+    X = \{x_1, x_2, \dots, x_n\}, \quad x_i \in \mathbb{R}^6
+\end{equation}
+
+其中，$X$ 表示待评分用户动作序列，$T$ 表示标准模板动作序列，$x_i$ 表示第 $i$ 帧的 6 维关节角度特征，$n$ 表示用户动作检测到的有效姿态帧数。
+
+\section{单个关节角度计算公式}
+
+对于三个关节点 $A$、$B$、$C$，其中 $B$ 为关节中心，该关节角度计算公式为：
+
+\begin{equation}
+    \theta = \arccos \frac{(A-B) \cdot (C-B)}{\|A-B\|\|C-B\|}
+\end{equation}
+
+其中，$A-B$ 和 $C-B$ 分别表示关节两侧肢体方向向量，$\cdot$ 表示向量点积，$\|\cdot\|$ 表示向量模长，$\theta$ 为关节夹角，单位为度。
+
+\subsection{使用关节角度的原因}
+
+直接比较人体关键点坐标容易受到人物身高、站位远近、画面缩放和摄像机位置影响。关节角度描述的是肢体之间的相对关系，更能反映动作姿态本身。例如，出拳时肘部是否伸直、下蹲时膝部是否弯曲，都可以通过角度变化体现。
+
+\section{序列平滑与标准化}
+
+在计算相似度前，系统会先对动作角度序列进行平滑和标准化。
+
+\subsection{平滑处理}
+
+项目使用滑动平均对序列进行平滑：
+
+\begin{equation}
+    \tilde{x}_i = \frac{1}{w}\sum_{k=i-r}^{i+r}x_k
+\end{equation}
+
+其中，$w$ 为窗口大小，$r$ 为窗口半径，$\tilde{x}_i$ 为平滑后的角度特征。
+
+平滑处理的作用是降低姿态估计中的单帧噪声。视频检测过程中可能出现关键点抖动、遮挡或光照变化等问题，平滑可以使评分更关注动作整体趋势，而不是个别帧的检测误差。
+
+\subsection{标准化处理}
+
+对每一维角度特征进行标准化：
+
+\begin{equation}
+    z_i = \frac{x_i - \mu}{\sigma}
+\end{equation}
+
+其中，$\mu$ 为该角度特征在整个序列中的均值，$\sigma$ 为该角度特征在整个序列中的标准差，$z_i$ 为标准化后的特征。
+
+标准化的原因是不同关节角度的变化范围可能不同。如果不进行标准化，变化幅度较大的关节会在距离计算中占据更高权重。标准化后，各个角度维度在相似度计算中更加均衡。
+
+\section{姿态相似度评分}
+
+用户动作和模板动作可能速度不同，因此项目使用动态时间规整（Dynamic Time Warping，DTW）计算两个角度序列的相似程度。DTW 距离记为：
+
+\begin{equation}
+    D_{DTW}(X,T)
+\end{equation}
+
+为了消除视频长度对距离值的影响，系统计算平均 DTW 距离：
+
+\begin{equation}
+    \bar{D} = \frac{D_{DTW}(X,T)}{\max(n,m,1)}
+\end{equation}
+
+其中，$n$ 为用户动作序列帧数，$m$ 为模板动作序列帧数，$\max(n,m,1)$ 用于避免除零，并使不同长度序列的距离具有可比性。
+
+姿态相似度得分为：
+
+\begin{equation}
+    S_{sim} = \max(0, 100 - 22\bar{D})
+\end{equation}
+
+\subsection{使用 DTW 的原因}
+
+相同动作在实际完成时可能存在速度差异。例如，有人出拳较快，有人收拳较慢。如果逐帧直接比较，第 30 帧对第 30 帧可能并不是同一动作阶段，容易造成误判。DTW 允许时间轴非线性拉伸和压缩，使用户动作中的关键阶段与模板动作中的对应阶段对齐，从而更公平地评价动作形态是否相似。
+
+\section{动作稳定性评分}
+
+系统通过相邻帧差分描述动作变化幅度：
+
+\begin{equation}
+    \Delta X = X_{i+1} - X_i
+\end{equation}
+
+用户动作变化序列和模板动作变化序列的标准差分别为：
+
+\begin{equation}
+    \sigma_{user} = \operatorname{std}(\Delta X)
+\end{equation}
+
+\begin{equation}
+    \sigma_{template} = \operatorname{std}(\Delta T)
+\end{equation}
+
+动作稳定性差异为：
+
+\begin{equation}
+    G_{stable} = |\sigma_{user} - \sigma_{template}|
+\end{equation}
+
+动作稳定性得分为：
+
+\begin{equation}
+    S_{stable} = \max(0, 100 - 3G_{stable})
+\end{equation}
+
+\subsection{计算稳定性的原因}
+
+仅仅姿态相似并不能完全说明动作质量。如果用户动作存在明显抖动、忽快忽慢或关节角度变化不稳定，即使某些关键帧接近标准动作，整体完成质量仍然较差。稳定性指标用于衡量动作变化过程是否平稳、是否接近标准示范的运动节奏。
+
+\section{节奏完整度评分}
+
+系统通过用户动作帧数与模板动作帧数的差异衡量动作节奏和完整性：
+
+\begin{equation}
+    G_{rhythm} = \frac{|n-m|}{\max(m,1)}
+\end{equation}
+
+节奏完整度得分为：
+
+\begin{equation}
+    S_{rhythm} = \max(0, 100 - 100G_{rhythm})
+\end{equation}
+
+\subsection{计算节奏完整度的原因}
+
+如果用户动作过早结束、动作缺失，或者动作持续时间与模板差异过大，即使局部姿态相似，也不能认为完整完成了标准动作。节奏完整度用于约束动作长度和完成过程，防止只完成少量相似片段却获得较高分数。
+
+\section{惩罚系数取值说明}
+
+上述评分公式中的 22、3 和 100 并不是固定的数学常数，而是将不同类型的误差映射到 0--100 分评分区间时采用的经验惩罚系数。其作用是控制误差对得分下降的敏感程度，使评分结果既能反映动作差异，又不会因为轻微误差而过度扣分。
+
+\begin{table}[htbp]
+    \centering
+    \caption{评分惩罚系数说明}
+    \label{tab:penalty-coefficients}
+    \begin{tabular}{p{2.2cm}p{4.3cm}p{7.1cm}}
+        \toprule
+        系数 & 所在公式 & 取值含义与原因 \\
+        \midrule
+        22 & $S_{sim}=\max(0,100-22\bar{D})$ & $\bar{D}$ 为标准化后的平均 DTW 距离，是无量纲差异值。取 22 表示平均距离每增加 1，姿态相似度约扣 22 分；当平均差异达到约 4.55 时，相似度降为 0。该设置使轻微姿态差异仍能保留较高分数，而明显偏离模板的动作会被快速扣分。 \\
+        3 & $S_{stable}=\max(0,100-3G_{stable})$ & $G_{stable}$ 表示用户动作与模板动作在角度变化标准差上的差距。取 3 表示稳定性差异每增加 1 个单位约扣 3 分。稳定性受姿态检测抖动、局部遮挡等因素影响较大，因此惩罚系数不宜过高，否则会导致评分对单帧波动过于敏感。 \\
+        100 & $S_{rhythm}=\max(0,100-100G_{rhythm})$ & $G_{rhythm}$ 是帧数差异相对于模板帧数的比例。乘以 100 可以直接把比例误差转换为百分制扣分，例如动作长度相差 10\% 扣 10 分，相差 50\% 扣 50 分。该系数具有直观解释性，用于衡量动作完成时长和完整度。 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+因此，三个系数分别对应三类误差的量纲和评分敏感度：姿态相似度中的 22 用于控制标准化 DTW 距离对分数的影响；稳定性中的 3 用于温和惩罚动作波动差异；节奏完整度中的 100 用于将相对帧数差异直接转换为百分制扣分。后续如果获得人工评分数据，可通过网格搜索、回归拟合或交叉验证对这些经验系数进行重新标定。
+
+\section{综合评分公式}
+
+最终得分由三项指标加权得到：
+
+\begin{equation}
+    S = \frac{w_1S_{sim} + w_2S_{stable} + w_3S_{rhythm}}{w_1 + w_2 + w_3}
+\end{equation}
+
+当前默认权重如表~\ref{tab:score-weight} 所示。
+
+\begin{table}[htbp]
+    \centering
+    \caption{综合评分权重}
+    \label{tab:score-weight}
+    \begin{tabular}{llll}
+        \toprule
+        指标 & 符号 & 默认权重 & 含义 \\
+        \midrule
+        姿态相似度 & $S_{sim}$ & 0.65 & 用户动作姿态与模板动作的接近程度 \\
+        动作稳定性 & $S_{stable}$ & 0.20 & 动作过程是否平稳、是否接近标准动作变化幅度 \\
+        节奏完整度 & $S_{rhythm}$ & 0.15 & 动作持续时间和完整程度是否接近模板 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+代入当前权重后：
+
+\begin{equation}
+    S = \frac{0.65S_{sim} + 0.20S_{stable} + 0.15S_{rhythm}}{0.65 + 0.20 + 0.15}
+\end{equation}
+
+由于三个权重之和为 1，上式可写为：
+
+\begin{equation}
+    S = 0.65S_{sim} + 0.20S_{stable} + 0.15S_{rhythm}
+\end{equation}
+
+最终得分会被限制在 0 到 100 分之间：
+
+\begin{equation}
+    S_{final} = \operatorname{clip}(S, 0, 100)
+\end{equation}
+
+\section{权重设计原因}
+
+本项目采用“姿态为主、稳定性和节奏为辅”的评分思路。
+
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{姿态相似度权重最高。} 体育动作评分首先要判断动作形态是否正确。肘、膝、髋等核心关节角度直接反映出拳、屈膝、躯干姿态等关键动作，因此姿态相似度应占主要比重，默认权重设置为 0.65。
+    \item \textbf{动作稳定性作为过程质量补充。} 标准动作不仅要求关键姿态正确，也要求动作完成过程自然、连续、稳定。加入稳定性评分可以降低抖动、突变、动作不连贯等问题带来的误判，默认权重设置为 0.20。
+    \item \textbf{节奏完整度作为动作完成约束。} 动作过短、遗漏动作阶段或节奏明显不一致时，评分应受到影响。但由于不同个体完成动作速度存在合理差异，节奏不应超过姿态相似度成为主导因素，因此设置为辅助权重，默认权重为 0.15。
+\end{enumerate}
+
+\section{评分流程总结}
+
+整体评分流程如下：
+
+\begin{enumerate}[label=\arabic*.]
+    \item 从标准视频中提取 6 维关节角度序列，保存为模板；
+    \item 从待评分视频或摄像头中实时提取用户动作角度序列；
+    \item 对用户序列和模板序列进行平滑处理；
+    \item 对角度特征进行标准化；
+    \item 使用 DTW 计算用户动作与模板动作的姿态相似程度；
+    \item 计算动作稳定性得分；
+    \item 计算节奏完整度得分；
+    \item 按权重融合得到最终综合评分。
+\end{enumerate}
+
+\section{公式对应代码}
+
+当前实现位于 \texttt{pose\_scoring.py}：
+
+\begin{itemize}
+    \item \texttt{joint\_angle()}：计算单个关节角度；
+    \item \texttt{extract\_angles()}：提取六个核心关节角度；
+    \item \texttt{smooth\_sequence()}：平滑角度序列；
+    \item \texttt{normalize\_sequence()}：标准化角度序列；
+    \item \texttt{dtw\_distance()}：计算 DTW 距离；
+    \item \texttt{calculate\_score()}：计算姿态相似度、动作稳定性、节奏完整度和最终综合得分。
+\end{itemize}
+
+\end{document}
