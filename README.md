@@ -151,3 +151,9 @@ SportsEvaluation/
 
 - [MediaPipe](https://github.com/google-ai-edge/mediapipe) for pose estimation.
 - [fastdtw](https://github.com/slaypni/fastdtw) for the fast DTW implementation.
+
+## License
+
+Released under the [Apache License 2.0](LICENSE). The licence covers the source
+code; the demo clip and the documents under `docs/` are included for
+demonstration, so check their provenance before redistributing them.
